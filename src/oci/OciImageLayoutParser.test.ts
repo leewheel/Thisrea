@@ -154,6 +154,7 @@ it("inventories a single-platform layout and keeps Env values by default", async
     OCI_IMAGE_LAYOUT_LIMITATIONS.envRedacted,
   );
   const hashed = report.blobs.filter((blob) => blob.hashed);
+  expect(hashed.length).toBeGreaterThan(0);
   expect(hashed.every((blob) => blob.sha256 !== null)).toBe(true);
 });
 
@@ -868,6 +869,7 @@ it("records nested index depth as a finding once the bound is exceeded", async (
       expect.objectContaining({ kind: "nested_index_depth_exceeded" }),
     ]),
   );
+  expect(report.indexes.length).toBeGreaterThan(0);
   expect(report.indexes.every((index) => index.depth <= 1)).toBe(true);
   expect(report.coverage.status).toBe("partial");
 });
@@ -2009,12 +2011,18 @@ it("refuses a missing oci-layout as malformed input", async () => {
   await mkdir(root, { recursive: true });
   const reader = new DirectoryArtifactReader(root);
   try {
-    await expect(
-      parseOciImageLayout(
-        reader,
-        inspectOciImageLayoutInputSchema.parse({ path: root }),
-      ),
-    ).rejects.toBeInstanceOf(ParseFailureError);
+    const parsed = parseOciImageLayout(
+      reader,
+      inspectOciImageLayoutInputSchema.parse({ path: root }),
+    );
+    await expect(parsed).rejects.toBeInstanceOf(ParseFailureError);
+    await expect(parsed).rejects.toMatchObject({
+      failure: {
+        kind: "malformed",
+        format: "oci-image-layout",
+        detail: "Selected directory has no oci-layout file.",
+      },
+    });
   } finally {
     await reader.close();
   }
