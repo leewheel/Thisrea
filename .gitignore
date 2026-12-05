@@ -57,7 +57,7 @@ Thumbs.db
 /website/public/examples/notes-example.zip
 /website/public/deployment.json
 /website/public/sitemap.xml
-/website/public/assets/social-card.png
+/website/public/assets/rea-social-card.png
 /website/.venv/
 
 # Local Cloudflare development state
@@ -81,3 +81,8 @@ website/.i18n-*/
 # WPF GUI build output. Source under ReaGui/ is tracked; only build artifacts are ignored.
 ReaGui/bin/
 ReaGui/obj/
+
+# Local design tool files (Impeccable).
+.impeccable/
+PRODUCT.md
+DESIGN.md

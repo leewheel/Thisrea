@@ -118,7 +118,6 @@ interface FrameSpan {
 }
 
 interface WalkSuccess {
-  readonly ok: true;
   readonly frames: readonly FrameSpan[];
   readonly consumed: number;
   readonly inputExhausted: boolean;
@@ -228,7 +227,6 @@ function* walkFrames(
       ? allowance
       : undefined;
   return {
-    ok: true,
     frames,
     consumed: offset,
     inputExhausted,
@@ -292,6 +290,19 @@ const nodeDecodesStrictSequence = (): boolean => {
 
 const unzstd = promisify(zstdDecompress);
 
+const nodeDecompressionOptions = (
+  options: DecompressOptions,
+  rejectTrailing = options.rejectTrailing,
+) => ({
+  info: true as const,
+  maxOutputLength: Math.max(1, options.maxOutputLength),
+  ...(rejectTrailing ? { rejectGarbageAfterEnd: true } : {}),
+  ...(options.dictionary === undefined
+    ? {}
+    : { dictionary: options.dictionary }),
+  params: { [constants.ZSTD_d_windowLogMax]: options.windowLogMax },
+});
+
 const decompress = (
   input: Uint8Array,
   offset: number,
@@ -299,15 +310,7 @@ const decompress = (
 ): { readonly bytes: Buffer } | ZstandardFrameFailure => {
   try {
     const result = nodeCodecResult(
-      zstdDecompressSync(input, {
-        info: true,
-        maxOutputLength: Math.max(1, options.maxOutputLength),
-        ...(options.rejectTrailing ? { rejectGarbageAfterEnd: true } : {}),
-        ...(options.dictionary === undefined
-          ? {}
-          : { dictionary: options.dictionary }),
-        params: { [constants.ZSTD_d_windowLogMax]: options.windowLogMax },
-      }),
+      zstdDecompressSync(input, nodeDecompressionOptions(options)),
     );
     // The walk already fixed the input extent. A short read means the
     // decoder did not accept that extent, so the bytes are not returned.
@@ -327,15 +330,7 @@ const decompressSequence = async (
 ): Promise<{ readonly bytes: Buffer } | ZstandardFrameFailure> => {
   try {
     const result = nodeCodecResult(
-      await unzstd(input, {
-        info: true,
-        rejectGarbageAfterEnd: true,
-        maxOutputLength: Math.max(1, options.maxOutputLength),
-        ...(options.dictionary === undefined
-          ? {}
-          : { dictionary: options.dictionary }),
-        params: { [constants.ZSTD_d_windowLogMax]: options.windowLogMax },
-      }),
+      await unzstd(input, nodeDecompressionOptions(options, true)),
     );
     if (result.consumedBytes !== input.length)
       return failure("malformed", offset, "unconsumed_input");
@@ -384,11 +379,7 @@ const decodeDataFrame = (
   return { bytes: ownedZstandardBytes(bounded.bytes) };
 };
 
-interface PreparedDecode {
-  readonly frames: readonly FrameSpan[];
-  readonly consumed: number;
-  readonly inputExhausted: boolean;
-  readonly frameAllowanceReached?: ZstandardFrameAllowance;
+interface PreparedDecode extends WalkSuccess {
   readonly options: DecompressOptions;
 }
 
@@ -455,12 +446,7 @@ function* prepareDecode(
   const walked = yield* walkFrames(bytes, resolved.value, mode);
   if ("reason" in walked) return walked;
   return {
-    frames: walked.frames,
-    consumed: walked.consumed,
-    inputExhausted: walked.inputExhausted,
-    ...(walked.frameAllowanceReached === undefined
-      ? {}
-      : { frameAllowanceReached: walked.frameAllowanceReached }),
+    ...walked,
     options: {
       maxOutputLength: options.maxOutputLength ?? bufferConstants.MAX_LENGTH,
       windowLogMax: options.windowLogMax ?? ZSTANDARD_WINDOW_LOG_MAX,

@@ -5,7 +5,11 @@ import { AnalysisCancelledError } from "../domain/analysisErrorCore.js";
 import { projectAnalysisError } from "../domain/analysisErrorProjection.js";
 import { ConfigurationError } from "../domain/configurationErrors.js";
 import { SUPPORTED_NODE_VERSION_PROSE } from "../domain/runtimeVersion.js";
-import { FakeSetupHost, options } from "./Setup.fixture.js";
+import {
+  createSupportedUbuntu,
+  FakeSetupHost,
+  options,
+} from "./Setup.fixture.js";
 import { runSetup } from "./Setup.js";
 import { discoverSetupState } from "./SetupPlan.js";
 import { macHopperInstallDisclosure } from "./MacHopper.js";
@@ -621,12 +625,7 @@ const unsupportedDebian = {
   packageFamily: "deb",
   hopperSetupSupported: false,
 } as const;
-const supportedUbuntu = {
-  id: "ubuntu",
-  versionId: "24.04",
-  packageFamily: "deb",
-  hopperSetupSupported: true,
-} as const;
+const supportedUbuntu = createSupportedUbuntu();
 const ubuntuArm64 = parseLinuxDistribution(
   'ID=ubuntu\nVERSION_ID="24.04"',
   "arm64",
@@ -690,7 +689,8 @@ describe("setup Hopper install eligibility", () => {
       label: "macOS with an unknown version",
       platform: "darwin",
       version: undefined,
-      refusal: "Upgrade to macOS 12 or newer.",
+      refusal:
+        "The macOS version could not be determined. Check /usr/bin/sw_vers -productVersion and rerun doctor.",
     },
     {
       label: "an unsupported Linux distribution",
@@ -801,7 +801,8 @@ describe("setup Hopper install eligibility", () => {
       if (!installs)
         expect(result).toMatchObject({
           status: "needs_human",
-          remediation: "Upgrade to macOS 12 or newer.",
+          remediation:
+            "The macOS version could not be determined. Check /usr/bin/sw_vers -productVersion and rerun doctor.",
         });
     },
   );
