@@ -1,7 +1,8 @@
+import { cachedImmutableJsonIndex } from "../immutableJson.js";
 import { completeSummaryView, selectedReportView } from "./analysisViewBase.js";
 import { viewParentIdentity } from "./viewParentIdentity.js";
 import { exactNames, matchesName, pageLimit } from "./uefiViewSelection.js";
-import { namedCounts } from "./analysisViewCounts.js";
+import { namedCountRowsSchema, namedCounts } from "./analysisViewCounts.js";
 import { z } from "zod";
 import { boundedList } from "../boundedList.js";
 import { evidenceSubjectTarget } from "../evidence.js";
@@ -11,18 +12,12 @@ import {
   uefiResultSchemas,
   type UefiExtractResult,
 } from "../uefi/uefiFirmwareAnalysis.js";
-import { invalidAnalysisView } from "./analysisViewErrors.js";
 import { boundedViewLimitations } from "./analysisViewCoverage.js";
 import {
-  createAnalysisViewResultReader,
+  createReportProjector,
   parentArtifactPath,
-  type AnalysisViewParent,
 } from "./analysisViewParent.js";
-import {
-  ownedView,
-  type AdmittedView,
-  type SummaryAnalysisView,
-} from "./analysisViewShape.js";
+import type { SummaryAnalysisView } from "./analysisViewShape.js";
 import {
   indexedRow,
   matchingViewFields,
@@ -95,8 +90,6 @@ export const uefiExtractionViewItemsSchema = z.union([
   z.array(gapRecord.extend(sourceIndex)),
 ]);
 
-const tally = <Name extends z.ZodType>(name: Name) =>
-  z.array(z.strictObject({ name, count }));
 /** Fixed-size extraction facts shared by summaries and pages. */
 export const uefiExtractionPageContextSchema = extraction
   .pick({
@@ -114,9 +107,9 @@ export const uefiExtractionPageContextSchema = extraction
   });
 export const uefiExtractionSummarySchema =
   uefiExtractionPageContextSchema.extend({
-    sources: tally(fileRecord.shape.source),
-    media_types: tally(z.string().nullable()),
-    gap_kinds: tally(gapRecord.shape.kind),
+    sources: namedCountRowsSchema(fileRecord.shape.source, count),
+    media_types: namedCountRowsSchema(z.string().nullable(), count),
+    gap_kinds: namedCountRowsSchema(gapRecord.shape.kind, count),
     files_preview: z
       .strictObject({
         items: z.array(fileRow).max(UEFI_EXTRACTION_PREVIEW_FILES),
@@ -130,20 +123,14 @@ type PageContext = z.output<typeof uefiExtractionPageContextSchema>;
 type Summary = z.output<typeof uefiExtractionSummarySchema>;
 type ExtractedFile = UefiExtractResult["files"][number];
 
-const readReport = createAnalysisViewResultReader(extraction);
-
 /** Counts and the size order derived once per retained report. */
 interface ExtractionIndex {
   readonly context: PageContext;
   bySize?: readonly number[];
   summary?: Summary;
 }
-// The reader returns one frozen snapshot per retained parent, so its identity keys reuse.
-const indexes = new WeakMap<UefiExtractResult, ExtractionIndex>();
-const extractionIndex = (r: UefiExtractResult): ExtractionIndex => {
-  const known = indexes.get(r);
-  if (known !== undefined) return known;
-  const index: ExtractionIndex = {
+const buildExtractionIndex = (r: UefiExtractResult): ExtractionIndex => {
+  return {
     context: {
       parser: r.parser,
       selection: r.selection,
@@ -156,9 +143,9 @@ const extractionIndex = (r: UefiExtractResult): ExtractionIndex => {
       gap_count: r.extraction_gaps.length,
     },
   };
-  indexes.set(r, index);
-  return index;
 };
+
+const cachedExtractionIndex = cachedImmutableJsonIndex(buildExtractionIndex);
 
 const extractionSummary = (
   r: UefiExtractResult,
@@ -228,46 +215,36 @@ const selectedRows = (
 };
 
 /** Page a retained extraction manifest without repeating the extraction. */
-export const projectUefiExtractionView = (
-  parent: AnalysisViewParent,
-  admitted: AdmittedView,
-) => {
-  const view = ownedView<SummaryAnalysisView | UefiExtractionView>(
-    admitted,
-    "summary",
-    "uefi-extraction",
-  );
-  if (view === undefined)
-    return invalidAnalysisView(
-      "UEFI extraction Evidence supports summary and uefi-extraction views.",
-    );
-  const parsed = readReport(parent);
-  if (!parsed.ok) return parsed;
-  const r = parsed.value;
-  const index = extractionIndex(r);
-  const subject = evidenceSubjectTarget(parent.subject);
-  const shared = {
-    ...viewParentIdentity(parent, "extract_uefi_firmware"),
-    artifact: {
-      path: subject?.path ?? parentArtifactPath(parent),
-      sha256: subject?.sha256 ?? null,
-    },
-    limitations: boundedViewLimitations(parent),
-    unknowns: [
-      "Page exhaustion covers published files and recorded gaps only; extraction gaps and parser limits name what was not published.",
-    ],
-  };
-  if (view.kind === "summary")
-    return completeSummaryView(
+export const projectUefiExtractionView = createReportProjector(
+  extraction,
+  ["summary", "uefi-extraction"],
+  "UEFI extraction Evidence supports summary and uefi-extraction views.",
+  (parent, view: SummaryAnalysisView | UefiExtractionView, r) => {
+    const index = cachedExtractionIndex(r) ?? buildExtractionIndex(r);
+    const subject = evidenceSubjectTarget(parent.subject);
+    const shared = {
+      ...viewParentIdentity(parent, "extract_uefi_firmware"),
+      artifact: {
+        path: subject?.path ?? parentArtifactPath(parent),
+        sha256: subject?.sha256 ?? null,
+      },
+      limitations: boundedViewLimitations(parent),
+      unknowns: [
+        "Page exhaustion covers published files and recorded gaps only; extraction gaps and parser limits name what was not published.",
+      ],
+    };
+    if (view.kind === "summary")
+      return completeSummaryView(
+        shared,
+        view,
+        extractionSummary(r, index),
+        r.files.length,
+      );
+    return selectedReportView(
       shared,
       view,
-      extractionSummary(r, index),
-      r.files.length,
+      { uefi_extraction: index.context },
+      selectedRows(view, r, index),
     );
-  return selectedReportView(
-    shared,
-    view,
-    { uefi_extraction: index.context },
-    selectedRows(view, r, index),
-  );
-};
+  },
+);

@@ -15,7 +15,7 @@ import { dispatchQueuedInterrupts } from "../process/queuedInterrupts.js";
 import { finalizedResult, runOwned } from "../providers/runOwned.js";
 import {
   ArtifactResourceScope,
-  closeArtifactResources,
+  closeArtifactScope,
 } from "../resources/index.js";
 import {
   deliverCliAnalysisEvidence,
@@ -72,8 +72,7 @@ export const createArtifactInspectionService = (
   const resources = new ArtifactResourceScope();
   return {
     inspect: (input, { signal }) => inspect(input, resources, signal),
-    close: () =>
-      closeArtifactResources(() => resources.close(), provider, operation),
+    close: () => closeArtifactScope(resources, provider, operation),
   };
 };
 
@@ -165,6 +164,7 @@ export const runOnSessionTarget =
     return publishCliAnalysisEvidence(result, {
       operation,
       signal,
+      callerInputPath: sessionTarget,
       detail: delivery.detail,
       evidenceOutput: delivery.evidenceOutput,
       rerunRecoversResult: delivery.rerunRecoversResult,
@@ -254,6 +254,7 @@ export const runDirectOnTarget =
     return publishCliAnalysisEvidence(result, {
       operation,
       signal,
+      callerInputPath: sessionTarget,
       detail: delivery.detail,
       evidenceOutput,
       rerunRecoversResult: delivery.rerunRecoversResult,
@@ -401,3 +402,12 @@ export const deliverWithService =
       ...(delivery.view === undefined ? {} : { view: delivery.view }),
     });
   };
+
+/** Request complete Evidence when the CLI owns summary and bundle delivery. */
+export const deliverCompleteWithService = (
+  ...args: Parameters<typeof deliverWithService>
+) => {
+  const deliver = deliverWithService(...args);
+  return (input: object, context: ContractCommandContext) =>
+    deliver({ ...input, detail: "complete" }, context);
+};
