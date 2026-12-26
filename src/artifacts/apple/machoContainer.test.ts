@@ -16,11 +16,12 @@ import { isJvmClassFile } from "../../domain/java/jvmClassFile.js";
 import {
   classifyFatContainerIdentity,
   classifyFatContainerEvidence,
-  fatUnaccountedBytes,
+  fatByteAccounting,
   findOverlappingFatSlices,
   readFatContainerHeader,
   readFatSliceDeclarations,
   readMachoHeaderPrefixFacts,
+  validateFatSlice,
 } from "../../domain/apple/machoContainer.js";
 
 const classify = (bytes: Uint8Array) => {
@@ -209,6 +210,49 @@ it("preserves explicit unknown slice evidence instead of falling back to retaine
     offsets: [offset],
   });
 });
+
+it.each([false, true])(
+  "checks the FAT64 reserved field after the slice range and before identity (littleEndian=%s)",
+  (littleEndian) => {
+    const thin = machoImage({ cpu: CPU.arm64 });
+    const bytes = fatImage(
+      [{ cpu: CPU.arm64, bytes: thin }],
+      true,
+      littleEndian,
+    );
+    new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setUint32(
+      8 + 28,
+      1,
+      littleEndian,
+    );
+    const header = readFatContainerHeader(bytes, bytes.byteLength);
+    expect(header.state).toBe("parsed");
+    if (header.state !== "parsed") return;
+    const slice = header.slices[0]!;
+    expect(slice.reserved).toBe(1);
+    const mismatch = {
+      cpuType: CPU.x86_64.type,
+      cpuSubtype: CPU.x86_64.subtype,
+    };
+    const reason = "FAT64 architecture 0 has a nonzero reserved field";
+    expect(
+      validateFatSlice(slice, bytes.byteLength, header.tableEnd, mismatch),
+    ).toBe(reason);
+    const clear = { ...slice, reserved: 0 };
+    expect(
+      validateFatSlice(clear, bytes.byteLength, header.tableEnd, mismatch),
+    ).toContain("disagrees");
+    expect(
+      validateFatSlice(clear, bytes.byteLength, header.tableEnd),
+    ).toBeNull();
+    const truncated = bytes.byteLength - 1;
+    const bounds = validateFatSlice(clear, truncated, header.tableEnd);
+    expect(bounds).not.toBeNull();
+    expect(validateFatSlice(slice, truncated, header.tableEnd, mismatch)).toBe(
+      bounds,
+    );
+  },
+);
 
 describe("FAT Mach-O identity", () => {
   it.each([
@@ -498,20 +542,46 @@ describe("FAT unaccounted bytes", () => {
       alignmentExponent: exponent,
     });
     expect(
-      fatUnaccountedBytes(48, 0x81c8, [
+      fatByteAccounting(48, 0x81c8, [
         slice(0x4000, 0x41c8, 14),
         slice(0x1000, 0x10b0, 12),
-      ]),
+      ]).unaccounted,
     ).toEqual({ bytes: 0, ranges: 0, firstOffset: null });
     expect(
-      fatUnaccountedBytes(48, 0x3010, [
+      fatByteAccounting(48, 0x3010, [
         slice(0x1000, 0x10, 12),
         slice(0x3000, 0x8, 12),
-      ]),
+      ]).unaccounted,
     ).toEqual({ bytes: 0x1000 + 8, ranges: 2, firstOffset: 0x2000 });
     expect(
-      fatUnaccountedBytes(48, 0x1010, [slice(0x1000, 0x10, null)]),
+      fatByteAccounting(48, 0x1010, [slice(0x1000, 0x10, null)]).unaccounted,
     ).toEqual({ bytes: 0x1000 - 48, ranges: 1, firstOffset: 48 });
+  });
+
+  it("returns the alignment padding ranges admitted before each slice", () => {
+    const slice = (offset: number, size: number, exponent: number | null) => ({
+      offset,
+      size,
+      alignmentExponent: exponent,
+    });
+    expect(
+      fatByteAccounting(48, 0x3010, [
+        slice(0x3000, 0x8, 12),
+        slice(0x1000, 0x10, 12),
+      ]).padding,
+    ).toEqual([
+      { offset: 48, size: 0x1000 - 48 },
+      { offset: 0x1010, size: 0x2000 - 0x1010 },
+    ]);
+    expect(
+      fatByteAccounting(48, 0x1010, [slice(0x1000, 0x10, null)]).padding,
+    ).toEqual([]);
+    expect(
+      fatByteAccounting(undefined, 0x2010, [
+        slice(0x1000, 0x10, 12),
+        slice(0x2000, 0x10, 12),
+      ]).padding,
+    ).toEqual([{ offset: 0x1010, size: 0x2000 - 0x1010 }]);
   });
 
   it("ends the FAT table after Apple's hidden ARM64 row", async () => {
