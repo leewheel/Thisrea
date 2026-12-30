@@ -5,6 +5,7 @@ import {
   AnalysisCleanupLeaseGroup,
 } from "../resources/index.js";
 import type { JsonValue } from "../domain/jsonValue.js";
+import { err, ok, type Result } from "../domain/result.js";
 import { AnalysisError } from "../domain/analysisErrorBase.js";
 import { BrowserObservationError } from "../domain/browserObservationError.js";
 import type { BrowserObservationOperation } from "../domain/browserObservationErrors.js";
@@ -77,8 +78,7 @@ interface OwnedConnection {
   evicted: boolean;
   closingTransport: boolean;
   statusUnsubscribe: (() => void) | undefined;
-  cleanup: (() => Promise<void>) | undefined;
-  cleanupAttempted: boolean;
+  readonly finishAttempt: RetryableClose;
   failure: ProviderCleanupError | undefined;
 }
 
@@ -372,45 +372,55 @@ export class CdpTargetSessionOwner {
     connection: CdpConnection,
     cleanup?: () => Promise<boolean>,
   ): Promise<void> {
-    const root = transportRoot(connection);
-    const record = this.#connections.get(root);
+    const record = this.#connections.get(transportRoot(connection));
     if (record === undefined) return;
-    let keepSocket = !record.cleanupLease.released;
-    let cleanupFailure: unknown;
+    let outcome: Result<boolean, unknown> = ok(!record.cleanupLease.released);
     if (cleanup !== undefined && !record.cleanupLease.released) {
       try {
-        keepSocket = await cleanup();
+        outcome = ok(await cleanup());
       } catch (cause: unknown) {
-        keepSocket = false;
-        cleanupFailure = cause;
+        outcome = err(cause);
       }
     }
-    const mustCloseImmediately =
-      !keepSocket || !root.isReusable() || record.failure !== undefined;
     if (record.activeLeases > 0) record.activeLeases -= 1;
-    const canStayOpen =
-      !mustCloseImmediately && !this.#closing && !record.evicted;
-    const admitted =
-      record.reusableUrl !== undefined &&
-      this.#browserSockets.get(record.reusableUrl) === root;
-    const retain = canStayOpen && (admitted || record.activeLeases > 0);
-    if (!retain) this.#evictRecord(record);
+    const disposition = this.#socketDisposition(record, outcome);
+    if (disposition !== "keep") this.#evictRecord(record);
     try {
-      if (mustCloseImmediately || (!retain && record.activeLeases === 0))
-        await this.#releaseTransportRecord(record, cleanupFailure);
-      if (cleanupFailure !== undefined) {
-        const failure =
-          cleanupFailure instanceof CdpTransportCleanupFailure
-            ? cleanupFailure
-            : cleanupError(record, cleanupFailure);
-        throw failure;
-      }
+      if (disposition === "close")
+        await this.#releaseTransportRecord(
+          record,
+          outcome.ok ? undefined : outcome,
+        );
+      if (!outcome.ok)
+        throw outcome.error instanceof CdpTransportCleanupFailure
+          ? outcome.error
+          : cleanupError(record, outcome.error);
     } finally {
       if (record.activeLeases === 0) {
         record.active = false;
         record.settle();
       }
     }
+  }
+
+  #socketDisposition(
+    record: OwnedConnection,
+    cleanup: Result<boolean, unknown>,
+  ): "keep" | "evict" | "close" {
+    if (
+      !cleanup.ok ||
+      !cleanup.value ||
+      !record.connection.isReusable() ||
+      record.failure !== undefined
+    )
+      return "close";
+    if (this.#closing || record.evicted)
+      return record.activeLeases === 0 ? "close" : "evict";
+    if (record.activeLeases > 0) return "keep";
+    return record.reusableUrl !== undefined &&
+      this.#browserSockets.get(record.reusableUrl) === record.connection
+      ? "keep"
+      : "close";
   }
 
   async evictBrowserSocket(connection: CdpConnection): Promise<void> {
@@ -504,8 +514,7 @@ export class CdpTargetSessionOwner {
       evicted: false,
       closingTransport: false,
       statusUnsubscribe: undefined,
-      cleanup: undefined,
-      cleanupAttempted: false,
+      finishAttempt: new RetryableClose(),
       failure: undefined,
     });
   }
@@ -518,26 +527,24 @@ export class CdpTargetSessionOwner {
     const record = this.#connections.get(root);
     if (record === undefined) return;
     if (record.failure !== undefined) throw record.failure;
-    this.#evictRecord(record);
-    record.cleanup ??= cleanup;
-    record.activeLeases = 0;
-    try {
-      if (!record.cleanupAttempted && record.cleanup !== undefined) {
-        record.cleanupAttempted = true;
-        await record.cleanup();
+    return record.finishAttempt.run(async () => {
+      this.#evictRecord(record);
+      record.activeLeases = 0;
+      try {
+        if (cleanup !== undefined) await cleanup();
+        await this.#releaseTransportRecord(record);
+      } catch (cause: unknown) {
+        const failure =
+          cause instanceof CdpTransportCleanupFailure
+            ? cause
+            : cleanupError(record, cause);
+        record.failure = failure;
+        throw failure;
+      } finally {
+        record.active = false;
+        record.settle();
       }
-      await this.#releaseTransportRecord(record);
-    } catch (cause: unknown) {
-      const failure =
-        cause instanceof CdpTransportCleanupFailure
-          ? cause
-          : cleanupError(record, cause);
-      record.failure = failure;
-      throw failure;
-    } finally {
-      record.active = false;
-      record.settle();
-    }
+    });
   }
 
   async close(): Promise<void> {
@@ -593,7 +600,7 @@ export class CdpTargetSessionOwner {
 
   async #releaseTransportRecord(
     record: OwnedConnection,
-    primaryCleanupCause?: unknown,
+    primaryFailure?: { readonly error: unknown },
   ): Promise<void> {
     record.closingTransport = true;
     record.statusUnsubscribe?.();
@@ -606,12 +613,12 @@ export class CdpTargetSessionOwner {
         this.#connections.delete(record.connection);
     } catch (cause: unknown) {
       const combinedCause =
-        primaryCleanupCause === undefined
+        primaryFailure === undefined
           ? cause
           : new AggregateError(
-              [primaryCleanupCause, cause],
+              [primaryFailure.error, cause],
               "Target cleanup and CDP transport close both failed.",
-              { cause: primaryCleanupCause },
+              { cause: primaryFailure.error },
             );
       const failure = cleanupError(record, combinedCause);
       record.failure = failure;

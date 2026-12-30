@@ -54,6 +54,7 @@ const DARWIN_PROCESS_INPUTS = [
 const WINDOWS_PROCESS_INPUTS = [
   ...NATIVE_PROCESS_INPUTS,
   "src/process/Windows*.ts",
+  "src/process/JavaScriptWorkerLaunch.ts",
   "src/process/JavaScriptWorkerMemoryLimit.ts",
   "src/process/PrivateRuntimeRoot.ts",
   "src/adb/AdbConfiguration.ts",
@@ -152,6 +153,7 @@ const ARTIFACT_VERIFIER_INPUTS = [
 const CLI_LAUNCHER_INPUTS = [
   "scripts/rea.mjs",
   "scripts/lib/cli-compiled-runtime.mjs",
+  "scripts/lib/cli-dispatch.mjs",
   "scripts/lib/cli-process-environment.mjs",
   "scripts/lib/runtime-admission.mjs",
   "scripts/lib/runtime-admission.d.mts",
@@ -588,7 +590,7 @@ export const PATH_SCOPES = {
     "src/application/SupportedClients.ts",
     "src/application/SupportedClientLocations.ts",
     "src/application/ClientConfigRoots.ts",
-    "src/application/MsixPackageStorage.ts",
+    "src/filesystem/MsixPackageStorage.ts",
     "src/application/Uninstall*.ts",
     "src/application/ClientConfiguration*.ts",
     "src/application/ClientRegistration*.ts",

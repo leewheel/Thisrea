@@ -320,6 +320,43 @@ it("runs only assigned tests and preserves weights when Git requires a full chec
   );
 });
 
+it("checks the original path and mode of every test before narrowing fast shards", async ({
+  onTestFinished,
+}) => {
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const { root, vitest, plan } = await timedCheckout(
+    "fast",
+    Array.from({ length: 108 }, (_, i) => `tests/boundary/${i}.test.ts`),
+  );
+  const head = await workflowGit(root, ["rev-parse", "HEAD"]);
+  const addGitlink = async (path: string) => {
+    await workflowGit(root, [
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      `160000,${head},${path}`,
+    ]);
+    await workflowGit(root, ["commit", "-qm", "add gitlink"]);
+  };
+  await workflowGit(root, [
+    "update-index",
+    "--chmod=+x",
+    "tests/boundary/0.test.ts",
+  ]);
+  await addGitlink("tests/fixture");
+  await expect(planTestShardInputs(vitest, "fast")).resolves.toBe(
+    JSON.stringify(plan),
+  );
+  await workflowGit(root, ["config", "core.quotePath", "true"]);
+  for (const path of ["src/linked.test.ts", "src/café.test.ts"]) {
+    await addGitlink(path);
+    await expect(planTestShardInputs(vitest, "fast")).resolves.toBeUndefined();
+    await workflowGit(root, ["update-index", "--force-remove", path]);
+  }
+});
+
 it("requires a successful v1 timing report and finite durations", () => {
   const root = resolve("/workspace/rea");
   const files = [{ name: "tests/valid.test.ts", durationMs: 10 }];
@@ -338,6 +375,28 @@ it("requires a successful v1 timing report and finite durations", () => {
       root,
     ),
   ).toBeUndefined();
+});
+
+it.each([
+  "tests/sub/../slow.test.ts",
+  "./tests/slow.test.ts",
+  "tests/slow.test.ts",
+  "tests//slow.test.ts",
+  "tests/./slow.test.ts",
+  "tests/slow.test.ts/",
+])("keeps relative and absolute timings for %s", (path) => {
+  const root = resolve("/workspace/rea");
+  for (const name of [path, `${root}/${path}`]) {
+    const durations = parseTestDurations(
+      JSON.stringify({
+        version: 1,
+        success: true,
+        files: [{ name, durationMs: 70 }],
+      }),
+      root,
+    );
+    expect(durations, name).toEqual(new Map([["tests/slow.test.ts", 70]]));
+  }
 });
 
 it("uses the middle of three large timings without overflowing", () => {
@@ -428,6 +487,7 @@ describe("CI test history", () => {
         version: 1,
         success: true,
         files: [
+          { name: "tests/slow.test.ts", durationMs: 75 },
           {
             name: join(root, "tests/slow.test.ts"),
             durationMs: 100,
@@ -440,12 +500,7 @@ describe("CI test history", () => {
             name: resolve(root, "../outside.test.ts"),
             durationMs: 990,
           },
-          { name: "tests/sub/../slow.test.ts", durationMs: 90 },
-          { name: "./tests/slow.test.ts", durationMs: 80 },
-          { name: "tests/slow.test.ts", durationMs: 75 },
-          { name: "tests//slow.test.ts", durationMs: 70 },
-          { name: "tests/./slow.test.ts", durationMs: 65 },
-          { name: "tests/slow.test.ts/", durationMs: 55 },
+          { name: `${root}/tests/../../outside.test.ts`, durationMs: 990 },
           { name: "tests/..", durationMs: 990 },
           { name: "../outside.test.ts", durationMs: 990 },
           { name: root, durationMs: 990 },

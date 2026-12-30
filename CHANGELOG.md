@@ -2,7 +2,15 @@
 
 ## Unreleased
 
+- Keep the selected BEAM and V8 reader limits in file-size errors from the CLI and MCP. Only `max_file_bytes` controls whether the file fits.
+
+- Shorten the refusal you get when no analysis engine is set up, from about 7 KB to about 4 KB. Each setup instruction now appears once, in `remediation.action`, and `details.omitted_fields` says when diagnostics of engines nobody has configured are left out. [#26516](https://github.com/morluto/rea/issues/26516).
+
+- Shorten the descriptions of 26 tools that repeated how results over the agent budget are delivered. The `detail` argument of each tool still explains it. [#13302](https://github.com/morluto/rea/issues/13302).
+
 - Accept literal filenames and other positional arguments after `--` in registered CLI commands. [#25985](https://github.com/morluto/rea/issues/25985).
+
+- Shorten the `detail` guidance shared by MCP tools. The `files` and `native` packs use less space in `tools/list` and keep the same tools, defaults and recovery options.
 
 - Preserve cancellation and completed systemd journal header pages when the reader fails to close. Keep cleanup available for retry. [#1065](https://github.com/morluto/rea/issues/1065).
 
@@ -46,6 +54,8 @@
 
 - Honor cancellation while Go binary and PE resource inspections wait for an earlier file handle to close. The existing cleanup continues.
 
+- Report browser target cleanup failures even when the callback rejects without a reason. If the socket also fails to close, retain both failures in order.
+
 - Honor cancellation while a LabVIEW inspection waits for an earlier file handle to close. The existing cleanup continues. [#1065](https://github.com/morluto/rea/issues/1065).
 
 - Omit empty .NET runtime and native group markers from desktop file inventories. [#25638](https://github.com/morluto/rea/pull/25638). Thanks @ShuaixinHuang.
@@ -54,9 +64,13 @@
 
 - Preserve pre-1970 modification times in Qt resource inventories for standalone and embedded resources. [#25675](https://github.com/morluto/rea/pull/25675). Thanks @2SinceJuly.
 
+- When a local page changes during screenshot hashing or is not a regular file, `capture_web_screenshot` now reports that reason even if closing the file also fails.
+
 - Compare non-interlaced 8-bit grayscale PNGs with RGB screenshots while preserving alpha and grayscale transparency keys. [#25607](https://github.com/morluto/rea/pull/25607). Thanks @ShuaixinHuang.
 
 - Keep a Copilot project server visible beside invalid entries. Update owned registrations in place and remove only REA-owned entries when a file uses both top-level and wrapped servers. [#25635](https://github.com/morluto/rea/pull/25635).
+
+- Keep the browser connection open until target cleanup finishes when two callers close the same session. Both callers now receive the same cleanup result.
 
 - Resolve local Electron renderer URLs with backslashes in the query or fragment while keeping the original URL in the report. [#829](https://github.com/morluto/rea/issues/829).
 
@@ -382,6 +396,8 @@
 - Report the payload offset and available and required bytes for a truncated Windows minidump Memory64 range when its file offset and length are exact.
 
 - List code in `trace_feature` and `rea trace` that uses the end of a longer string, with Ghidra. The trace excludes terminators and offsets inside encoded characters. [#8569](https://github.com/morluto/rea/issues/8569).
+
+- Omit `nextOffset` when `--token-limit 0` returns an empty CLI page. A positive limit lets you continue from the same token. [#25408](https://github.com/morluto/rea/pull/25408). Thanks @zw-g.
 
 - Find a known function in another build. `derive_byte_signature` (`rea derive-byte-signature`) builds a unique byte pattern with address bytes left open, ready for `search_bytes`. Ghidra only. [#4395](https://github.com/morluto/rea/issues/4395).
 
@@ -1652,6 +1668,8 @@
 
 - Report IL2CPP metadata that ends inside its four-byte magic as truncated. Thanks @Plastic-time.
 
+- Mark Game Boy Advance ROM coverage as unknown when the cartridge entry points to an incomplete or missing instruction. [#26282](https://github.com/morluto/rea/issues/26282), [#26283](https://github.com/morluto/rea/pull/26283). Thanks @Zarl-prog.
+
 - Report a Game Boy Advance ROM with a recognized logo and an incomplete header as truncated. [#21441](https://github.com/morluto/rea/pull/21441). Thanks @XiaoBinGan.
 
 - Distinguish SQLite allocation failures from JavaScript heap exhaustion. A native allocation failure no longer reports the worker’s JavaScript heap size as the cause.
@@ -2015,6 +2033,8 @@
 
 - Audit external asset links in published CSS files. [#21397](https://github.com/morluto/rea/pull/21397). Thanks @2SinceJuly.
 
+- Report unknown coverage for undefined UF2 flags, name the first affected block and byte offset, and keep the readable payload. [#24053](https://github.com/morluto/rea/issues/24053), [#24056](https://github.com/morluto/rea/pull/24056), [#25782](https://github.com/morluto/rea/pull/25782). Thanks @Iyanuoluwa007, @vishvesprabakar and @fanomdev.
+
 - Report nonzero bytes after a UF2 block payload as unknown coverage. Thanks @Plastic-time.
 - Report nonzero UF2 padding between the two metadata locations without dropping the declared firmware payload. [#25599](https://github.com/morluto/rea/pull/25599). Thanks @2SinceJuly.
 
@@ -2194,6 +2214,8 @@
 ### Features
 
 - Export artifact comparison changes as JSON Lines with a final Evidence metadata record. [#24482](https://github.com/morluto/rea/issues/24482).
+
+- Read a byte range from a local file with `read_file_bytes`. The result includes hex, ASCII and the SHA-256 of the whole file. If the range extends past the end, the error gives the file size and bytes remaining. [#21122](https://github.com/morluto/rea/pull/21122). Thanks @imawais004.
 
 - Show which tools passed the checks for native programs in `rea doctor --json`. A working Android setup can be healthy even when no tool is available for a Windows executable. [#4815](https://github.com/morluto/rea/issues/4815).
 

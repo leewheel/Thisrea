@@ -10,13 +10,12 @@ import {
 } from "../lib/test-projects.mjs";
 import { gitRepository } from "./git-repository.mjs";
 import { historyDirectory, writeTestHistory } from "./test-history-file.mjs";
+import { planFastBuiltShard, testShards } from "./test-plan.mjs";
 import {
   additionalCheckoutTests,
   builtTestResourceRules,
   isCheckoutTest,
-  planFastBuiltShard,
   testResourceRules,
-  testShards,
 } from "./test-selection.mjs";
 
 export async function planTestShardInputs(vitest, tier, historyOutput) {
@@ -32,11 +31,10 @@ export async function planTestShardInputs(vitest, tier, historyOutput) {
   const full = tier === "full";
   const root = vitest.config.root;
   const repository = gitRepository(root);
-  const tests = repository
-    .listFiles("HEAD", ["src", "tests"])
-    .filter((path) => path.endsWith(".test.ts"));
-  if (!tests.every(isCheckoutTest) || !repository.regularFilesAtHead(tests))
-    return;
+  const tests = repository.listRegularFilesAtHead(["src", "tests"], (path) =>
+    path.endsWith(".test.ts"),
+  );
+  if (!tests?.every(isCheckoutTest)) return;
   const pathOf = (spec) => relative(root, spec.moduleId).replaceAll("\\", "/");
   const onArm = (path) => !LINUX_X64_BUILT_TEST_FILES.includes(path);
   const expected = full

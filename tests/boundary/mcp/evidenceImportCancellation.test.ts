@@ -1,4 +1,5 @@
 import { createDeferred } from "../../fixtures/deferred.js";
+import { cancelledToolCall } from "../../support/mcp/cancelledToolCall.js";
 import { unknownTarget } from "../../../src/domain/targetIdentity.js";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import type { ServerContext, ToolCallback } from "@modelcontextprotocol/server";
@@ -33,6 +34,7 @@ import { createTestBinarySession } from "../../fixtures/binarySession.js";
 import { createTestTempDirectory } from "../../fixtures/temporaryDirectory.js";
 import { createMcpSchemaValidation } from "../../fixtures/mcpSchemaValidation.js";
 import { linkFixtureClient } from "../../support/mcp/mcpFixture.js";
+import { interceptFileCloses } from "../../support/interceptFileCloses.js";
 
 const bundleInput = (bundle: EvidenceBundle, snapshot: boolean) =>
   snapshot
@@ -271,8 +273,8 @@ it("interrupts heap admission of a plain Evidence bundle before committing", asy
     name: "evidence-import-headroom-cancellation",
     version: "1",
   });
-  const controller = new AbortController();
-  const reason = new Error("cancel bundle heap admission");
+  const request = { name: "import_evidence_bundle", arguments: { path } };
+  const cancelled = cancelledToolCall(client, request);
   const visited = new Set<object>();
   const originalKeys = Object.keys;
   const estimate = vi.spyOn(Object, "keys").mockImplementation((value) => {
@@ -281,25 +283,16 @@ it("interrupts heap admission of a plain Evidence bundle before committing", asy
       value !== null &&
       Object.hasOwn(value, "bundle_headroom_fixture")
     ) {
-      if (visited.size === 0) setImmediate(() => controller.abort(reason));
+      if (visited.size === 0) cancelled.cancelNextTurn();
       visited.add(value);
     }
     return originalKeys(value);
   });
   const commit = vi.spyOn(session, "importEvidenceBundle");
-  const observed = observeToolCall("import_evidence_bundle", { kind: "none" });
-  const request = { name: "import_evidence_bundle", arguments: { path } };
   try {
-    await expect(
-      client.callTool(request, { signal: controller.signal }),
-    ).rejects.toThrow(reason.message);
-    await observed.settled(
-      server.drainRequests(),
-      "cancelled bundle heap admission",
-    );
-    expect(visited.size).toBeGreaterThan(0);
+    await cancelled.run();
     expect.soft(visited.size).toBeLessThan(rows.length);
-    expect(observed.replies).toEqual([]);
+    expect(cancelled.replies).toEqual([]);
     expect(commit).not.toHaveBeenCalled();
     expect(session.recordsForAnalysis()).toEqual([]);
 
@@ -311,10 +304,8 @@ it("interrupts heap admission of a plain Evidence bundle before committing", asy
     });
     expect(session.recordsForAnalysis()).toEqual([record]);
   } finally {
-    controller.abort();
     estimate.mockRestore();
     commit.mockRestore();
-    observed.restore();
     await client.close();
     await server.close();
     await session.close();
@@ -348,7 +339,8 @@ it("interrupts authentication of a plain bundle before committing imported Evide
     name: "evidence-import-authentication-cancellation",
     version: "1",
   });
-  const controller = new AbortController();
+  const request = { name: "import_evidence_bundle", arguments: { path } };
+  const cancelled = cancelledToolCall(client, request);
   const original = evidenceModule.authenticateParsedEvidence;
   const visited = vi.fn();
   const authenticate = vi
@@ -356,27 +348,15 @@ it("interrupts authentication of a plain bundle before committing imported Evide
     .mockImplementation((record, ...args) => {
       if (ids.has(record.evidence_id)) {
         visited(record.evidence_id);
-        if (visited.mock.calls.length === 1)
-          setImmediate(() =>
-            controller.abort(new Error("cancel bundle authentication")),
-          );
+        if (visited.mock.calls.length === 1) cancelled.cancelNextTurn();
       }
       return original(record, ...args);
     });
   const commit = vi.spyOn(session, "importEvidenceBundle");
-  const observed = observeToolCall("import_evidence_bundle", { kind: "none" });
-  const request = { name: "import_evidence_bundle", arguments: { path } };
   try {
-    await expect(
-      client.callTool(request, { signal: controller.signal }),
-    ).rejects.toThrow("cancel bundle authentication");
-    await observed.settled(
-      server.drainRequests(),
-      "cancelled bundle authentication",
-    );
-    expect(visited.mock.calls.length).toBeGreaterThan(0);
+    await cancelled.run();
     expect.soft(visited.mock.calls.length).toBeLessThan(records.length);
-    expect(observed.replies).toEqual([]);
+    expect(cancelled.replies).toEqual([]);
     expect(commit).not.toHaveBeenCalled();
     expect(session.recordsForAnalysis()).toEqual([existing]);
 
@@ -391,8 +371,6 @@ it("interrupts authentication of a plain bundle before committing imported Evide
       createEvidenceBundle([existing, ...records]),
     );
   } finally {
-    controller.abort();
-    observed.restore();
     commit.mockRestore();
     authenticate.mockRestore();
     await client.close();
@@ -552,14 +530,11 @@ it.each([false, true])(
 
     let allowClose = false;
     let retainedOwner: OwnedFileHandle | undefined;
-    const originalClose = OwnedFileHandle.prototype.close;
-    const close = vi
-      .spyOn(OwnedFileHandle.prototype, "close")
-      .mockImplementation(async function (this: OwnedFileHandle) {
-        retainedOwner ??= this;
-        if (!allowClose) throw new Error("persistent file close failure");
-        return originalClose.call(this);
-      });
+    const close = interceptFileCloses(async ({ owner, close }) => {
+      retainedOwner ??= owner;
+      if (!allowClose) throw new Error("persistent file close failure");
+      return close();
+    });
 
     const server = createServer({ kind: "session", session });
     const client = await linkFixtureClient(server, {
